@@ -1,0 +1,66 @@
+name: Study build (iOS, mock mode)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      NODE_OPTIONS: "--max-old-space-size=6144"
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      ENVFILE: .env.study
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: LedgerHQ/ledger-live
+          ref: live-mobile@4.32.1
+
+      - run: sudo xcode-select -s /Applications/Xcode_26.2.app
+
+      - uses: jdx/mise-action@v3
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3.7"
+          bundler-cache: true
+          working-directory: apps/ledger-live-mobile
+
+      # Mock mode with real prices, and animations left on
+      - name: Create mock settings
+        run: grep -vE '^(DETOX|MOCK_COUNTERVALUES)=' apps/ledger-live-mobile/.env.mock > apps/ledger-live-mobile/.env.study
+
+      - name: Install dependencies
+        run: pnpm i --frozen-lockfile --filter="live-mobile..." --filter="ledger-live" --unsafe-perm
+
+      - name: Build shared libraries
+        run: pnpm build:llm:deps
+
+      - name: Install pods
+        run: pnpm mobile pod
+
+      - name: Build app (unsigned)
+        working-directory: apps/ledger-live-mobile
+        run: |
+          xcodebuild -workspace ios/ledgerlivemobile.xcworkspace \
+            -scheme ledgerlivemobile -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+
+      - name: Package IPA
+        working-directory: apps/ledger-live-mobile/ios/build/Build/Products/Release-iphoneos
+        run: |
+          mkdir Payload
+          cp -R ledgerlivemobile.app Payload/
+          zip -qry "$GITHUB_WORKSPACE/study-app.ipa" Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: study-app
+          path: study-app.ipa
