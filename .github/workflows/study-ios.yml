@@ -1,4 +1,5 @@
-name: Study build (iOS, mock mode)
+
+name: Ledger Wallet - iOS Demo Build
 
 on:
   workflow_dispatch:
@@ -10,78 +11,127 @@ jobs:
   ipa:
     runs-on: macos-26
     timeout-minutes: 150
+
     env:
       NODE_OPTIONS: "--max-old-space-size=6144"
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8
       ENVFILE: .env.study
+
     steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: LedgerHQ/ledger-live
-          ref: live-mobile@4.32.1
+      - name: Checkout project
+        uses: actions/checkout@v4
 
-      # Expo SDK 57 needs Xcode 26.4 or newer
-      - name: Select Xcode
+      - name: Verify project files
         run: |
-          ls -d /Applications/Xcode*.app
-          XCODE=$(ls -d /Applications/Xcode_26.4*.app | sort -V | tail -1)
-          sudo xcode-select -s "$XCODE"
+          test -f pnpm-lock.yaml
+          test -f apps/ledger-live-mobile/package.json
+          test -f apps/ledger-live-mobile/.env.mock
+          test -f apps/ledger-live-mobile/ios/ledgerlivemobile.xcworkspace/contents.xcworkspacedata
+          test -f apps/ledger-live-mobile/ios/ledgerlivemobile/Info.plist
+          echo "Project files verified."
+
+      # Expo SDK 57 requires Xcode 26.4 or newer.
+      - name: Select Xcode 26.4
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.4'
+
+      - name: Verify Xcode
+        run: |
           xcodebuild -version
+          xcodebuild -showsdks
+          xcodebuild -version | grep -q "Xcode 26.4"
 
-      - uses: jdx/mise-action@v3
+      - name: Set up project toolchain
+        uses: jdx/mise-action@v3
 
-      - uses: ruby/setup-ruby@v1
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3.7"
           bundler-cache: true
           working-directory: apps/ledger-live-mobile
 
-      # Mock mode with real prices, and animations left on
-      - name: Create mock settings
-        run: grep -vE '^(DETOX|MOCK_COUNTERVALUES)=' apps/ledger-live-mobile/.env.mock > apps/ledger-live-mobile/.env.study
+      - name: Configure demo environment
+        run: |
+          cd apps/ledger-live-mobile
+          grep -vE '^(DETOX|MOCK_COUNTERVALUES|APP_NAME)=' .env.mock > .env.study
+          echo 'APP_NAME="Ledger Wallet"' >> .env.study
+
+      - name: Set app display name
+        run: |
+          cd apps/ledger-live-mobile
+          /usr/libexec/PlistBuddy \
+            -c "Set :CFBundleDisplayName Ledger Wallet" \
+            ios/ledgerlivemobile/Info.plist
+
+          /usr/libexec/PlistBuddy \
+            -c "Print :CFBundleDisplayName" \
+            ios/ledgerlivemobile/Info.plist
 
       - name: Install dependencies
-        run: pnpm i --frozen-lockfile --filter="live-mobile..." --filter="ledger-live" --unsafe-perm
+        run: |
+          pnpm install --frozen-lockfile --filter="live-mobile..." --filter="ledger-live" --unsafe-perm
 
       - name: Build shared libraries
         run: pnpm build:llm:deps
 
-      - name: Install pods
+      - name: Install iOS pods
         run: pnpm mobile pod
 
-      - name: Build app (unsigned)
+      - name: Build iOS app
         working-directory: apps/ledger-live-mobile
         run: |
-          xcodebuild -workspace ios/ledgerlivemobile.xcworkspace \
-            -scheme ledgerlivemobile -configuration Release \
-            -sdk iphoneos -destination 'generic/platform=iOS' \
+          set -e
+          xcodebuild \
+            -workspace ios/ledgerlivemobile.xcworkspace \
+            -scheme ledgerlivemobile \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath ios/build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO > "$GITHUB_WORKSPACE/xcodebuild.log" 2>&1
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            > "$GITHUB_WORKSPACE/xcodebuild.log" 2>&1
 
-      - name: Show build errors
-        if: failure()
+      - name: Verify built app
         run: |
-          grep -nE -A3 '(error:|error  |Command .* failed|BUILD FAILED|The following build commands failed)' xcodebuild.log | cut -c1-400 | head -80 || true
-          echo "----- last lines -----"
-          tail -40 xcodebuild.log | cut -c1-400 || true
+          APP="apps/ledger-live-mobile/ios/build/Build/Products/Release-iphoneos/ledgerlivemobile.app"
+          test -d "$APP"
+          /usr/libexec/PlistBuddy \
+            -c "Print :CFBundleDisplayName" \
+            "$APP/Info.plist"
 
-      - name: Save full build log
+      - name: Package demo IPA
+        run: |
+          set -e
+
+          APP="apps/ledger-live-mobile/ios/build/Build/Products/Release-iphoneos/ledgerlivemobile.app"
+
+          test -d "$APP"
+
+          mkdir -p Payload
+          ditto "$APP" "Payload/ledgerlivemobile.app"
+
+          zip -qry ledger-wallet-demo.ipa Payload
+
+          test -s ledger-wallet-demo.ipa
+          echo "IPA packaged successfully."
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ledger-wallet-demo-ipa
+          path: ledger-wallet-demo.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log
+          name: ledger-wallet-build-log
           path: xcodebuild.log
           if-no-files-found: ignore
-
-      - name: Package IPA
-        working-directory: apps/ledger-live-mobile/ios/build/Build/Products/Release-iphoneos
-        run: |
-          mkdir Payload
-          cp -R ledgerlivemobile.app Payload/
-          zip -qry "$GITHUB_WORKSPACE/study-app.ipa" Payload
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: study-app
-          path: study-app.ipa
+          retention-days: 7
