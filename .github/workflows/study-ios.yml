@@ -21,7 +21,13 @@ jobs:
           repository: LedgerHQ/ledger-live
           ref: live-mobile@4.32.1
 
-      - run: sudo xcode-select -s /Applications/Xcode_26.2.app
+      # Expo SDK 57 needs Xcode 26.4 or newer
+      - name: Select Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          XCODE=$(ls -d /Applications/Xcode_26.4*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
 
       - uses: jdx/mise-action@v3
 
@@ -51,7 +57,22 @@ jobs:
             -scheme ledgerlivemobile -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath ios/build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO > "$GITHUB_WORKSPACE/xcodebuild.log" 2>&1
+
+      - name: Show build errors
+        if: failure()
+        run: |
+          grep -nE -A3 '(error:|error  |Command .* failed|BUILD FAILED|The following build commands failed)' xcodebuild.log | cut -c1-400 | head -80 || true
+          echo "----- last lines -----"
+          tail -40 xcodebuild.log | cut -c1-400 || true
+
+      - name: Save full build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: xcodebuild.log
+          if-no-files-found: ignore
 
       - name: Package IPA
         working-directory: apps/ledger-live-mobile/ios/build/Build/Products/Release-iphoneos
